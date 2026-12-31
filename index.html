@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CAD Pin Reviewer — Robots Ltd.</title>
+  <style>
+    :root {
+      --bg: #0f1419; --panel: #161d24; --card: #1d2630; --border: #2c3845;
+      --fg: #e6edf3; --muted: #8b9bb0; --primary: #2563eb; --accent: #1e2d40;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--fg); overflow: hidden; font-size: 13px; }
+    .app { display: flex; flex-direction: column; height: 100vh; width: 100vw; }
+    .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .title { font-weight: 700; font-size: 14px; margin-right: 6px; }
+    .muted { color: var(--muted); font-size: 12px; }
+    button, .file-btn { background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; font-weight: 500; }
+    button:hover, .file-btn:hover { background: var(--accent); border-color: #4b6280; }
+    button.primary { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
+    button.primary:disabled { opacity: 0.4; cursor: not-allowed; }
+    .main { display: flex; flex: 1; min-height: 0; }
+    .viewport { flex: 1; position: relative; min-width: 0; background: radial-gradient(circle at 50% 40%, #1a2430 0%, #0d1217 100%); touch-action: none; user-select: none; }
+    .viewport.drop-active { outline: 3px dashed #3b82f6; outline-offset: -8px; }
+    #gl-canvas { display: block; width: 100%; height: 100%; cursor: grab; }
+    #gl-canvas.dragging { cursor: grabbing; }
+    #pins-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+    .pin-dot { position: absolute; transform: translate(-50%, -50%); width: 24px; height: 24px; border-radius: 999px; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; color: #fff; background: #ef4444; border: 2px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,0.5); cursor: pointer; pointer-events: auto; z-index: 15; padding: 0; }
+    .pin-dot:hover, .pin-dot.active { transform: translate(-50%, -50%) scale(1.22); background: #f59e0b; z-index: 25; }
+    .pin-dot.draft { background: #10b981; z-index: 30; }
+    .hud-bottom { position: absolute; bottom: 12px; left: 12px; right: 12px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-radius: 8px; background: rgba(22, 29, 36, 0.9); border: 1px solid var(--border); backdrop-filter: blur(6px); font-size: 12px; }
+    .slider-wrap { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 170px; }
+    input[type="range"] { flex: 1; accent-color: var(--primary); }
+    .sidebar { width: 320px; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--border); min-height: 0; }
+    .section-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--border); font-weight: 600; font-size: 12px; }
+    .composer { padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--card); display: flex; flex-direction: column; gap: 6px; }
+    .composer.hidden { display: none; }
+    textarea { width: 100%; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); padding: 6px 8px; font-size: 12px; resize: vertical; font-family: inherit; }
+    .comments-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+    .comment-card { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); cursor: pointer; }
+    .comment-card.active { border-color: var(--primary); background: var(--accent); }
+    .empty-box { padding: 14px; border-radius: 8px; border: 1px dashed var(--border); color: var(--muted); text-align: center; line-height: 1.5; font-size: 12px; }
+    .parts-drawer { border-top: 1px solid var(--border); padding: 10px 12px; max-height: 210px; overflow-y: auto; }
+    .part-item { display: flex; align-items: center; gap: 8px; padding: 3px 0; cursor: pointer; font-size: 12px; }
+    .swatch { width: 10px; height: 10px; border-radius: 2px; flex-shrink: 0; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
+    #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); padding: 8px 14px; border-radius: 8px; background: var(--primary); color: #fff; font-weight: 600; font-size: 12px; opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 50; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="toolbar">
+      <div class="row">
+        <span class="title">CAD Pin Reviewer</span>
+        <label class="file-btn">Load .STL Files<input id="stl-input" type="file" accept=".stl" multiple hidden /></label>
+        <button id="load-demo">Demo Assembly</button>
+        <span class="muted">Drag to rotate · Right-drag to pan · Scroll to zoom inside · Click model to pin</span>
+      </div>
+      <div class="row">
+        <button data-view="iso" class="view-btn">Iso</button>
+        <button data-view="front" class="view-btn">Front</button>
+        <button data-view="back" class="view-btn">Back</button>
+        <button data-view="left" class="view-btn">Left</button>
+        <button data-view="right" class="view-btn">Right</button>
+        <button data-view="top" class="view-btn">Top</button>
+      </div>
+    </div>
+
+    <div class="main">
+      <div id="viewport-wrap" class="viewport">
+        <canvas id="gl-canvas"></canvas>
+        <div id="pins-layer"></div>
+        <div class="hud-bottom">
+          <div class="slider-wrap">
+            <span class="muted">Explode</span>
+            <input id="explode-slider" type="range" min="0" max="100" value="0" />
+            <span id="explode-val" class="mono">0%</span>
+          </div>
+          <div id="status-readout" class="mono muted">Drop .stl files anywhere or click model to comment</div>
+        </div>
+      </div>
+
+      <div class="sidebar">
+        <div id="composer" class="composer hidden">
+          <div class="row" style="justify-content: space-between;">
+            <strong id="composer-part"></strong>
+            <button id="composer-cancel" style="padding: 2px 6px;">Cancel</button>
+          </div>
+          <div id="composer-coords" class="mono muted"></div>
+          <textarea id="composer-text" rows="2" placeholder="Describe the CAD change..."></textarea>
+          <button id="composer-save" class="primary">Save Comment Pin</button>
+        </div>
+
+        <div class="section-head">
+          <span>3D Comments (<span id="pin-count">0</span>)</span>
+          <button id="copy-comments" class="primary" disabled>Copy Comments</button>
+        </div>
+
+        <div id="comments-list" class="comments-list">
+          <div class="empty-box">
+            Rotate or zoom inside any part, then <strong>click directly on the 3D surface</strong> to drop a numbered comment pin.
+          </div>
+        </div>
+
+        <div class="parts-drawer">
+          <div class="row" style="justify-content: space-between; margin-bottom: 6px;">
+            <strong style="font-size: 12px;">Parts (<span id="part-count">0</span>)</strong>
+            <button id="toggle-all-parts" style="padding: 2px 6px;">Hide All</button>
+          </div>
+          <div id="parts-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="toast">Copied 3D comments to clipboard!</div>
+
+  <script>
+  (() => {
+    const PALETTE = ['#3b6ea5','#c85a3a','#2c8c99','#d4a024','#4f8a4b','#7e57a8','#d97634','#06b6d4','#10b981','#e11d48'];
+    let parts = [], pins = [], draftPin = null, activePinId = null, explodeFactor = 0;
+
+    // --- WebGL1 Init ---
+    const canvas = document.getElementById('gl-canvas');
+    const gl = canvas.getContext('webgl', { antialias: true, alpha: true });
+    const vsSrc = `
+      attribute vec3 aPos; attribute vec3 aNorm;
+      uniform mat4 uMVP; uniform vec3 uOffset;
+      varying vec3 vNorm; varying vec3 vWorld;
+      void main() { vec3 wp = aPos + uOffset; vWorld = wp; vNorm = aNorm; gl_Position = uMVP * vec4(wp, 1.0); }
+    `;
+    const fsSrc = `
+      precision mediump float;
+      varying vec3 vNorm; varying vec3 vWorld;
+      uniform vec3 uColor; uniform vec3 uCamPos;
+      void main() {
+        vec3 n = normalize(vNorm);
+        if (!gl_FrontFacing) n = -n;
+        vec3 l1 = normalize(vec3(0.6, -0.5, 0.85)), l2 = normalize(vec3(-0.7, 0.6, 0.4));
+        vec3 v = normalize(uCamPos - vWorld);
+        float d1 = max(dot(n, l1), 0.0), d2 = max(dot(n, l2), 0.0) * 0.45;
+        float spec = pow(max(dot(n, normalize(l1 + v)), 0.0), 36.0) * 0.25;
+        float hemi = 0.28 + 0.14 * n.z;
+        gl_FragColor = vec4(uColor * (hemi + d1 * 0.68 + d2) + vec3(spec), 1.0);
+      }
+    `;
+    function compile(t, s) { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; }
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(prog); gl.useProgram(prog);
+    const aPos = gl.getAttribLocation(prog, 'aPos'), aNorm = gl.getAttribLocation(prog, 'aNorm');
+    const uMVP = gl.getUniformLocation(prog, 'uMVP'), uOffset = gl.getUniformLocation(prog, 'uOffset');
+    const uColor = gl.getUniformLocation(prog, 'uColor'), uCamPos = gl.getUniformLocation(prog, 'uCamPos');
+
+    function hexToRgb(hex) { const n = parseInt(hex.slice(1), 16); return [(n>>16&255)/255, (n>>8&255)/255, (n&255)/255]; }
+
+    // --- STL Parser (Binary & ASCII) ---
+    function parseSTL(buffer) {
+      const dv = new DataView(buffer);
+      const isBinary = buffer.byteLength >= 84 && (84 + dv.getUint32(80, true) * 50 === buffer.byteLength);
+      if (isBinary) {
+        const triCount = dv.getUint32(80, true);
+        const pos = new Float32Array(triCount * 9);
+        let off = 84;
+        for (let t = 0; t < triCount; t++) {
+          off += 12; // skip normal
+          for (let v = 0; v < 9; v++) { pos[t * 9 + v] = dv.getFloat32(off, true); off += 4; }
+          off += 2;
+        }
+        return pos;
+      }
+      const text = new TextDecoder().decode(buffer);
+      const re = /vertex\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)/g;
+      const verts = []; let m;
+      while ((m = re.exec(text)) !== null) verts.push(parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3]));
+      return new Float32Array(verts);
+    }
+
+    function buildPartFromPositions(name, pos, colorHex, explodeVec) {
+      const triCount = Math.floor(pos.length / 9);
+      const norm = new Float32Array(triCount * 9);
+      let minX=1e9, minY=1e9, minZ=1e9, maxX=-1e9, maxY=-1e9, maxZ=-1e9;
+      for (let t = 0; t < triCount; t++) {
+        const o = t * 9;
+        const x0=pos[o], y0=pos[o+1], z0=pos[o+2], x1=pos[o+3], y1=pos[o+4], z1=pos[o+5], x2=pos[o+6], y2=pos[o+7], z2=pos[o+8];
+        for (const [x,y,z] of [[x0,y0,z0],[x1,y1,z1],[x2,y2,z2]]) {
+          if (x<minX) minX=x; if (x>maxX) maxX=x;
+          if (y<minY) minY=y; if (y>maxY) maxY=y;
+          if (z<minZ) minZ=z; if (z>maxZ) maxZ=z;
+        }
+        const ux=x1-x0, uy=y1-y0, uz=z1-z0, vx=x2-x0, vy=y2-y0, vz=z2-z0;
+        let nx=uy*vz-uz*vy, ny=uz*vx-ux*vz, nz=ux*vy-uy*vx;
+        const l = Math.hypot(nx, ny, nz) || 1; nx/=l; ny/=l; nz/=l;
+        norm[o]=nx; norm[o+1]=ny; norm[o+2]=nz; norm[o+3]=nx; norm[o+4]=ny; norm[o+5]=nz; norm[o+6]=nx; norm[o+7]=ny; norm[o+8]=nz;
+      }
+      const vboPos = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vboPos); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+      const vboNorm = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vboNorm); gl.bufferData(gl.ARRAY_BUFFER, norm, gl.STATIC_DRAW);
+      return {
+        idx: parts.length, name, colorHex, color: hexToRgb(colorHex),
+        explode: explodeVec || [0, 0, 0], visible: true, pos, norm, triCount,
+        bbox: [minX, minY, minZ, maxX, maxY, maxZ], vboPos, vboNorm
+      };
+    }
+
+    // --- Procedural Demo Hollow Enclosure (for instant GitHub demo) ---
+    function pushBox(arr, cx, cy, cz, sx, sy, sz) {
+      const x0=cx-sx/2, x1=cx+sx/2, y0=cy-sy/2, y1=cy+sy/2, z0=cz-sz/2, z1=cz+sz/2;
+      const faces = [
+        [[x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1]], [[x1,y0,z0],[x0,y0,z0],[x0,y1,z0],[x1,y1,z0]],
+        [[x1,y0,z0],[x1,y1,z0],[x1,y1,z1],[x1,y0,z1]], [[x0,y1,z0],[x0,y0,z0],[x0,y0,z1],[x0,y1,z1]],
+        [[x0,y1,z0],[x0,y1,z1],[x1,y1,z1],[x1,y1,z0]], [[x0,y0,z1],[x0,y0,z0],[x1,y0,z0],[x1,y0,z1]],
+      ];
+      for (const [a,b,c,d] of faces) arr.push(...a,...b,...c, ...a,...c,...d);
+    }
+    function loadDemo() {
+      clearScene();
+      const shell = [];
+      pushBox(shell, 0, 0, 2, 100, 70, 4);      // floor
+      pushBox(shell, 0, -33, 20, 100, 4, 36);   // wall -Y
+      pushBox(shell, 0,  33, 20, 100, 4, 36);   // wall +Y
+      pushBox(shell, -48, 0, 20, 4, 62, 36);    // wall -X
+      pushBox(shell,  48, 0, 20, 4, 62, 36);    // wall +X
+      for (const sx of [-30, 30]) for (const sy of [-20, 20]) pushBox(shell, sx, sy, 8, 6, 6, 8);
+      const pcb = [];
+      pushBox(pcb, 0, 0, 13, 76, 50, 2);
+      pushBox(pcb, -12, 0, 16, 16, 16, 4);
+      pushBox(pcb, 22, -12, 18, 18, 14, 8);
+      const lid = [];
+      pushBox(lid, 0, 0, 40, 100, 70, 4);
+      pushBox(lid, 0, 0, 46, 36, 36, 8);
+
+      parts.push(buildPartFromPositions('01 Hollow Enclosure', new Float32Array(shell), PALETTE[0], [0, 0, -25]));
+      parts.push(buildPartFromPositions('02 Internal PCB', new Float32Array(pcb), PALETTE[4], [0, 0, 0]));
+      parts.push(buildPartFromPositions('03 Top Lid', new Float32Array(lid), PALETTE[1], [0, 0, 35]));
+      fitCamera(); renderPartsList(); renderCommentsList(); render();
+    }
+
+    function clearScene() {
+      for (const p of parts) { gl.deleteBuffer(p.vboPos); gl.deleteBuffer(p.vboNorm); }
+      parts = []; pins = []; draftPin = null; activePinId = null;
+      document.getElementById('composer').classList.add('hidden');
+    }
+
+    async function loadSTLFiles(fileList) {
+      if (!fileList || !fileList.length) return;
+      clearScene();
+      const loaded = [];
+      for (let i = 0; i < fileList.length; i++) {
+        const buf = await fileList[i].arrayBuffer();
+        const pos = parseSTL(buf);
+        if (pos.length >= 9) loaded.push({ name: fileList[i].name.replace(/\.stl$/i, ''), pos });
+      }
+      if (!loaded.length) return;
+      loaded.forEach((item, i) => {
+        const ez = (i - (loaded.length - 1) / 2) * 35;
+        parts.push(buildPartFromPositions(item.name, item.pos, PALETTE[i % PALETTE.length], [0, 0, ez]));
+      });
+      fitCamera(); renderPartsList(); renderCommentsList(); render();
+      document.getElementById('status-readout').textContent = `Loaded ${parts.length} STL part(s) — click surface to pin`;
+    }
+
+    // --- Camera & Matrix Math ---
+    let cam = { yaw: 0.7, pitch: 0.35, dist: 200, target: [0, 0, 20], baseDist: 200, baseTarget: [0, 0, 20] };
+    let mvp = new Float32Array(16), camPos = [0, 0, 0];
+
+    function fitCamera() {
+      let minX=1e9, minY=1e9, minZ=1e9, maxX=-1e9, maxY=-1e9, maxZ=-1e9;
+      for (const p of parts) {
+        minX=Math.min(minX,p.bbox[0]); minY=Math.min(minY,p.bbox[1]); minZ=Math.min(minZ,p.bbox[2]);
+        maxX=Math.max(maxX,p.bbox[3]); maxY=Math.max(maxY,p.bbox[4]); maxZ=Math.max(maxZ,p.bbox[5]);
+      }
+      const cx=(minX+maxX)/2, cy=(minY+maxY)/2, cz=(minZ+maxZ)/2;
+      const diag = Math.hypot(maxX-minX, maxY-minY, maxZ-minZ) || 100;
+      cam.baseTarget = [cx, cy, cz]; cam.target = [cx, cy, cz];
+      cam.baseDist = diag * 1.45; cam.dist = cam.baseDist;
+      cam.yaw = 0.72; cam.pitch = 0.34;
+    }
+
+    function mat4Mul(a,b){const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];return o;}
+    function mat4Perspective(fov,asp,n,f){const k=1/Math.tan(fov/2),nf=1/(n-f);return new Float32Array([k/asp,0,0,0,0,k,0,0,0,0,(f+n)*nf,-1,0,0,2*f*n*nf,0]);}
+    function mat4LookAt(e,t,u){
+      let zx=e[0]-t[0],zy=e[1]-t[1],zz=e[2]-t[2],zl=Math.hypot(zx,zy,zz)||1;zx/=zl;zy/=zl;zz/=zl;
+      let xx=u[1]*zz-u[2]*zy,xy=u[2]*zx-u[0]*zz,xz=u[0]*zy-u[1]*zx,xl=Math.hypot(xx,xy,xz)||1;xx/=xl;xy/=xl;xz/=xl;
+      const yx=zy*xz-zz*xy,yy=zz*xx-zx*xz,yz=zx*xy-zy*xx;
+      return new Float32Array([xx,yx,zx,0,xy,yy,zy,0,xz,yz,zz,0,-(xx*e[0]+xy*e[1]+xz*e[2]),-(yx*e[0]+yy*e[1]+yz*e[2]),-(zx*e[0]+zy*e[1]+zz*e[2]),1]);
+    }
+    function getCamPos(){const cp=Math.cos(cam.pitch),sp=Math.sin(cam.pitch);return[cam.target[0]+cam.dist*cp*Math.cos(cam.yaw),cam.target[1]+cam.dist*cp*Math.sin(cam.yaw),cam.target[2]+cam.dist*sp];}
+    function projectPoint(pt){
+      const x=pt[0],y=pt[1],z=pt[2],cx=mvp[0]*x+mvp[4]*y+mvp[8]*z+mvp[12],cy=mvp[1]*x+mvp[5]*y+mvp[9]*z+mvp[13],cw=mvp[3]*x+mvp[7]*y+mvp[11]*z+mvp[15];
+      return cw<=0.001?null:{sx:((cx/cw)*0.5+0.5)*canvas.clientWidth,sy:(0.5-(cy/cw)*0.5)*canvas.clientHeight};
+    }
+    function screenRay(sx,sy){
+      const w=canvas.clientWidth,h=canvas.clientHeight,nx=(sx/w)*2-1,ny=1-(sy/h)*2,eye=getCamPos();
+      let fx=cam.target[0]-eye[0],fy=cam.target[1]-eye[1],fz=cam.target[2]-eye[2],fl=Math.hypot(fx,fy,fz)||1;fx/=fl;fy/=fl;fz/=fl;
+      let rx=fy,ry=-fx,rz=0,rl=Math.hypot(rx,ry,rz)||1;rx/=rl;ry/=rl;
+      const ux=ry*fz-rz*fy,uy=rz*fx-rx*fz,uz=rx*fy-ry*fx,th=Math.tan(Math.PI/8),asp=w/Math.max(h,1);
+      let dx=fx+rx*(nx*asp*th)+ux*(ny*th),dy=fy+ry*(nx*asp*th)+uy*(ny*th),dz=fz+rz*(nx*asp*th)+uz*(ny*th),dl=Math.hypot(dx,dy,dz)||1;
+      return{orig:eye,dir:[dx/dl,dy/dl,dz/dl]};
+    }
+    function pickModel(sx,sy){
+      const{orig,dir}=screenRay(sx,sy),ox=orig[0],oy=orig[1],oz=orig[2],dx=dir[0],dy=dir[1],dz=dir[2];
+      let bestT=1e9,bestHit=null;
+      for(const p of parts){
+        if(!p.visible)continue;
+        const ex=p.explode[0]*explodeFactor,ey=p.explode[1]*explodeFactor,ez=p.explode[2]*explodeFactor,b=p.bbox;
+        const ix=1/(dx||1e-9),iy=1/(dy||1e-9),iz=1/(dz||1e-9);
+        const t1=(b[0]+ex-ox)*ix,t2=(b[3]+ex-ox)*ix,t3=(b[1]+ey-oy)*iy,t4=(b[4]+ey-oy)*iy,t5=(b[2]+ez-oz)*iz,t6=(b[5]+ez-oz)*iz;
+        const tmin=Math.max(Math.min(t1,t2),Math.min(t3,t4),Math.min(t5,t6)),tmax=Math.min(Math.max(t1,t2),Math.max(t3,t4),Math.max(t5,t6));
+        if(tmax<0||tmin>tmax||tmin>bestT)continue;
+        const pos=p.pos,n=p.triCount,lox=ox-ex,loy=oy-ey,loz=oz-ez;
+        for(let i=0;i<n;i++){
+          const o=i*9,v0x=pos[o],v0y=pos[o+1],v0z=pos[o+2],e1x=pos[o+3]-v0x,e1y=pos[o+4]-v0y,e1z=pos[o+5]-v0z,e2x=pos[o+6]-v0x,e2y=pos[o+7]-v0y,e2z=pos[o+8]-v0z;
+          const px=dy*e2z-dz*e2y,py=dz*e2x-dx*e2z,pz=dx*e2y-dy*e2x,det=e1x*px+e1y*py+e1z*pz;
+          if(Math.abs(det)<1e-7)continue;
+          const inv=1/det,tx=lox-v0x,ty=loy-v0y,tz=loz-v0z,u=(tx*px+ty*py+tz*pz)*inv;if(u<0||u>1)continue;
+          const qx=ty*e1z-tz*e1y,qy=tz*e1x-tx*e1z,qz=tx*e1y-ty*e1x,v=(dx*qx+dy*qy+dz*qz)*inv;if(v<0||u+v>1)continue;
+          const t=(e2x*qx+e2y*qy+e2z*qz)*inv;
+          if(t>0.4&&t<bestT){bestT=t;bestHit={partIdx:p.idx,partName:p.name,localPt:[lox+dx*t,loy+dy*t,loz+dz*t]};}
+        }
+      }
+      return bestHit;
+    }
+
+    // --- UI Bindings ---
+    const pinsLayer=document.getElementById('pins-layer'),commentsList=document.getElementById('comments-list');
+    const pinCountEl=document.getElementById('pin-count'),copyBtn=document.getElementById('copy-comments');
+    const composer=document.getElementById('composer'),composerPart=document.getElementById('composer-part');
+    const composerCoords=document.getElementById('composer-coords'),composerText=document.getElementById('composer-text');
+
+    function worldPtOf(pin){const p=parts[pin.partIdx];return[pin.localPt[0]+p.explode[0]*explodeFactor,pin.localPt[1]+p.explode[1]*explodeFactor,pin.localPt[2]+p.explode[2]*explodeFactor];}
+    function updatePinOverlays(){
+      pinsLayer.innerHTML='';
+      const all=draftPin?[...pins,{...draftPin,id:'?',isDraft:true}]:pins;
+      for(const pin of all){
+        if(!parts[pin.partIdx]||!parts[pin.partIdx].visible)continue;
+        const proj=projectPoint(worldPtOf(pin));if(!proj)continue;
+        const el=document.createElement('button');
+        el.className='pin-dot'+(pin.isDraft?' draft':'')+(pin.id===activePinId?' active':'');
+        el.style.left=proj.sx+'px';el.style.top=proj.sy+'px';el.textContent=pin.id;
+        if(!pin.isDraft)el.addEventListener('click',ev=>{ev.stopPropagation();activePinId=pin.id;renderCommentsList();render();});
+        pinsLayer.appendChild(el);
+      }
+    }
+    function renderCommentsList(){
+      pinCountEl.textContent=String(pins.length);copyBtn.disabled=pins.length===0;
+      if(!pins.length){commentsList.innerHTML='<div class="empty-box">Rotate or zoom inside any part, then <strong>click directly on the 3D surface</strong> to drop a numbered comment pin.</div>';return;}
+      commentsList.innerHTML='';
+      for(const pin of pins){
+        const card=document.createElement('div');
+        card.className='comment-card'+(pin.id===activePinId?' active':'');
+        const c=pin.localPt.map(v=>v.toFixed(1)).join(', ');
+        card.innerHTML=`<div class="row" style="justify-content:space-between;margin-bottom:4px;"><strong>#${pin.id} ${pin.partName}</strong><button data-del="${pin.id}" style="padding:1px 6px;">✕</button></div><div style="margin-bottom:4px;"></div><div class="mono muted">(${c}) mm</div>`;
+        card.children[1].textContent=pin.text;
+        card.addEventListener('click',e=>{
+          if(e.target.dataset.del){const i=pins.findIndex(x=>x.id===pin.id);if(i>=0)pins.splice(i,1);pins.forEach((x,k)=>x.id=k+1);if(activePinId===pin.id)activePinId=null;renderCommentsList();render();return;}
+          activePinId=pin.id;cam.target=worldPtOf(pin);renderCommentsList();render();
+        });
+        commentsList.appendChild(card);
+      }
+    }
+    function renderPartsList(){
+      document.getElementById('part-count').textContent=String(parts.length);
+      const list=document.getElementById('parts-list');list.innerHTML='';
+      for(const p of parts){
+        const lbl=document.createElement('label');lbl.className='part-item';
+        lbl.innerHTML=`<input type="checkbox" ${p.visible?'checked':''} /><span class="swatch" style="background:${p.colorHex}"></span><span>${p.name}</span>`;
+        lbl.querySelector('input').addEventListener('change',e=>{p.visible=e.target.checked;render();});
+        list.appendChild(lbl);
+      }
+    }
+    document.getElementById('toggle-all-parts').addEventListener('click',()=>{
+      const allVis=parts.every(p=>p.visible);parts.forEach(p=>p.visible=!allVis);
+      document.getElementById('toggle-all-parts').textContent=allVis?'Show All':'Hide All';renderPartsList();render();
+    });
+    document.getElementById('composer-cancel').addEventListener('click',()=>{draftPin=null;composer.classList.add('hidden');render();});
+    function saveDraft(){
+      const txt=composerText.value.trim();if(!draftPin||!txt)return;
+      const id=pins.length+1;pins.push({id,partIdx:draftPin.partIdx,partName:draftPin.partName,localPt:draftPin.localPt,text:txt});
+      activePinId=id;draftPin=null;composerText.value='';composer.classList.add('hidden');renderCommentsList();render();
+    }
+    document.getElementById('composer-save').addEventListener('click',saveDraft);
+    composerText.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();saveDraft();}});
+    copyBtn.addEventListener('click',async()=>{
+      const lines=['3D CAD Design Review Comments:',''];
+      for(const pin of pins)lines.push(`${pin.id}. **${pin.partName}** \`(${pin.localPt.map(v=>v.toFixed(1)).join(', ')}) mm\`: ${pin.text}`);
+      const md=lines.join('\n');
+      try{await navigator.clipboard.writeText(md);}catch{const ta=document.createElement('textarea');ta.value=md;document.body.appendChild(ta);ta.select();document.execCommand('copy');ta.remove();}
+      const t=document.getElementById('toast');t.style.opacity='1';setTimeout(()=>t.style.opacity='0',2400);
+    });
+
+    document.getElementById('stl-input').addEventListener('change',e=>loadSTLFiles(e.target.files));
+    document.getElementById('load-demo').addEventListener('click',loadDemo);
+    const vp=document.getElementById('viewport-wrap');
+    vp.addEventListener('dragover',e=>{e.preventDefault();vp.classList.add('drop-active');});
+    vp.addEventListener('dragleave',()=>vp.classList.remove('drop-active'));
+    vp.addEventListener('drop',e=>{e.preventDefault();vp.classList.remove('drop-active');loadSTLFiles(e.dataTransfer.files);});
+
+    document.getElementById('explode-slider').addEventListener('input',e=>{
+      explodeFactor=Number(e.target.value)/100;document.getElementById('explode-val').textContent=e.target.value+'%';render();
+    });
+    const VIEWS={iso:[0.72,0.34],front:[0,0.05],back:[Math.PI,0.05],left:[-Math.PI/2,0.05],right:[Math.PI/2,0.05],top:[0,1.48]};
+    document.querySelectorAll('.view-btn').forEach(btn=>btn.addEventListener('click',()=>{
+      const[y,p]=VIEWS[btn.dataset.view];cam.yaw=y;cam.pitch=p;cam.dist=cam.baseDist;cam.target=[...cam.baseTarget];render();
+    }));
+
+    let down=false,pan=false,lx=0,ly=0,moved=0;
+    canvas.addEventListener('contextmenu',e=>e.preventDefault());
+    canvas.addEventListener('pointerdown',e=>{down=true;pan=(e.button===2)||e.shiftKey;lx=e.clientX;ly=e.clientY;moved=0;canvas.setPointerCapture(e.pointerId);canvas.classList.add('dragging');});
+    canvas.addEventListener('pointermove',e=>{
+      if(!down)return;const dx=e.clientX-lx,dy=e.clientY-ly;moved+=Math.hypot(dx,dy);lx=e.clientX;ly=e.clientY;
+      if(pan){const s=cam.dist*0.0016,cy=Math.cos(cam.yaw),sy=Math.sin(cam.yaw);cam.target[0]+=sy*dx*s;cam.target[1]+=-cy*dx*s;cam.target[2]+=dy*s;}
+      else{cam.yaw-=dx*0.008;cam.pitch=Math.max(-1.48,Math.min(1.48,cam.pitch+dy*0.008));}
+      render();
+    });
+    canvas.addEventListener('pointerup',e=>{
+      if(!down)return;down=false;canvas.classList.remove('dragging');
+      if(moved<5&&e.button===0){
+        const r=canvas.getBoundingClientRect(),hit=pickModel(e.clientX-r.left,e.clientY-r.top);
+        if(hit){draftPin=hit;composerPart.textContent=hit.partName;composerCoords.textContent=`(${hit.localPt.map(v=>v.toFixed(1)).join(', ')}) mm`;composer.classList.remove('hidden');composerText.focus();render();}
+      }
+    });
+    // Close-up & interior zoom (min 5 mm, near clip 0.4 mm -> lets you fly inside hollow objects!)
+    canvas.addEventListener('wheel',e=>{e.preventDefault();cam.dist=Math.max(5,Math.min(cam.baseDist*5,cam.dist*(1+e.deltaY*0.001)));render();},{passive:false});
+
+    function render(){
+      const dpr=Math.min(window.devicePixelRatio||1,2),w=canvas.clientWidth,h=canvas.clientHeight;
+      if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);}
+      gl.viewport(0,0,canvas.width,canvas.height);gl.enable(gl.DEPTH_TEST);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+      const proj=mat4Perspective(Math.PI/4,w/Math.max(h,1),0.4,5000.0);
+      camPos=getCamPos();mvp=mat4Mul(proj,mat4LookAt(camPos,cam.target,[0,0,1]));
+      gl.uniformMatrix4fv(uMVP,false,mvp);gl.uniform3fv(uCamPos,camPos);
+      for(const p of parts){
+        if(!p.visible)continue;
+        gl.uniform3f(uOffset,p.explode[0]*explodeFactor,p.explode[1]*explodeFactor,p.explode[2]*explodeFactor);
+        gl.uniform3fv(uColor,p.color);
+        gl.bindBuffer(gl.ARRAY_BUFFER,p.vboPos);gl.enableVertexAttribArray(aPos);gl.vertexAttribPointer(aPos,3,gl.FLOAT,false,0,0);
+        gl.bindBuffer(gl.ARRAY_BUFFER,p.vboNorm);gl.enableVertexAttribArray(aNorm);gl.vertexAttribPointer(aNorm,3,gl.FLOAT,false,0,0);
+        gl.drawArrays(gl.TRIANGLES,0,p.triCount*3);
+      }
+      updatePinOverlays();
+    }
+    window.addEventListener('resize',render);
+    loadDemo();
+  })();
+  </script>
+</body>
+</html>
